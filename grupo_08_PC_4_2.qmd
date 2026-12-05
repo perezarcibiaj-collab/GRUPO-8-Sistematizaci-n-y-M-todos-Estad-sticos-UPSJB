@@ -1,0 +1,334 @@
+---
+title: "Imputación de datos usando el paquete MICE"
+GRUPO: 08
+
+INTEGRANTES
+Alumnos:
+
+***GRUPO 8:
+
+1) CHÁVEZ FIGUEROA FABRICIO
+
+2) MORALES RODRÍGUEZ LEYTON ROMARIO
+
+3) PEREZ ARCIBIA, JANNA NICKOLY
+
+4) VIVAS HERRERA NANCY***
+---
+
+## *Instalar y cargar los paquetes*
+
+```{r}
+install.packages("glmnet", repos = "https://cloud.r-project.org")
+```
+
+```{r}
+install.packages("mitml", dependencies = TRUE)
+```
+
+```{r}
+install.packages("mice")
+install.packages("ggmice")
+install.packages("rio")
+```
+
+```{r}
+library(here)
+```
+
+```{r}
+library(mice)
+library(tidyverse)
+library(here)
+library(rio)
+library(rio)
+library(ggmice)
+library(gtsummary)
+```
+
+# ***1. Datos perdidos en la investigación en salud***
+
+En las investigaciones en salud es frecuente encontrar información incompleta en los registros clínicos de los pacientes. Esto puede ocurrir cuando determinados exámenes de laboratorio no se realizan, cuando los resultados no se registran adecuadamente o cuando no se dispone de toda la información necesaria para el análisis.
+
+En el presente estudio, que utiliza una base de datos de pacientes con COVID-19 y diabetes, pueden existir datos faltantes relacionados con las características clínicas y los resultados de los exámenes de laboratorio. Esta situación puede afectar los análisis estadísticos, especialmente los modelos de regresión, ya que la eliminación de los registros incompletos podría reducir el número de pacientes incluidos en el estudio.
+
+# ***2. Imputación de datos***
+
+Para abordar el problema de los datos faltantes, se puede utilizar la imputación de datos, que consiste en estimar los valores no disponibles a partir de la información existente en otras variables del conjunto de datos.
+
+Aunque existen métodos sencillos, como reemplazar los valores faltantes por la media de una variable, estos procedimientos pueden generar estimaciones sesgadas y no consideran adecuadamente la incertidumbre asociada a los datos ausentes.
+
+Por esta razón, en este trabajo se empleará la técnica de imputación múltiple, que permite generar varios conjuntos de datos completos mediante la estimación de los valores faltantes. Posteriormente, los resultados obtenidos en cada conjunto se combinan para realizar los análisis estadísticos, considerando la variabilidad propia del proceso de imputación.
+
+# ***3. Base de datos utilizada en el estudio***
+
+Para desarrollar el procedimiento de imputación múltiple se utilizará la base de datos `covid_19_diabetes(1).csv`, que contiene información de 686 pacientes y 85 variables relacionadas con sus características demográficas, antecedentes clínicos, condiciones de salud y resultados de laboratorio.
+
+Entre las variables disponibles se encuentran la edad, el desenlace de fallecimiento, la presencia de diabetes mellitus simple y complicada, así como los resultados de pruebas de laboratorio, entre ellas glucosa, creatinina y saturación de oxígeno.
+
+La base de datos permite analizar las características clínicas de los pacientes y estudiar la relación entre estas variables y los desenlaces asociados a la infección por COVID-19.
+
+Para iniciar el análisis, se importa la base de datos en RStudio:
+
+```{r}
+import(here("data", "covid_19_diabetes.csv"))
+```
+
+```{r}
+data_sm <- import(here("data", "covid_19_diabetes.csv"))
+```
+
+Un vistazo a los datos
+
+```{r}
+head(data_sm)
+```
+
+# ***4. Identificación de los datos perdidos***
+
+### 4.1. ¿Dónde se encuentran los valores perdidos?
+
+Antes de realizar la imputación múltiple, es necesario identificar las variables que presentan información faltante y determinar la cantidad de datos ausentes en cada una.
+
+Para ello, se utiliza la función `colSums()` en combinación con `is.na()`, que permite contabilizar los valores faltantes por columna:
+
+``` r
+colSums(is.na(data_sm))
+```
+
+En esta base de datos también es importante considerar que algunos exámenes de laboratorio no fueron realizados a determinados pacientes. Esta situación se identifica mediante variables indicadoras, como `Glucosa_medida`, `Creatinina_medida` y `Saturación_O2_medida`, por lo que debe tenerse en cuenta al preparar los datos para la imputación.
+
+```{r}
+colSums(is.na(data_sm))
+```
+
+Incluso mejor, podemos visualizar los datos perdidos en un mapa de calor usando la función `plot_pattern()` de **ggmice**.
+
+```{r}
+data_sm |>
+  select(
+      edad,
+      desenla_fallecido,
+    diabetes_mell_simple,
+    Glucosa,
+    Creatinina,
+    `Saturación_O2`
+    ) |>
+  ggmice::plot_pattern(
+    square = TRUE,
+    rotate = TRUE
+  )
+```
+
+# ***4.2. Comparación de participantes con y sin valores perdidos***
+
+En la base de datos de pacientes con COVID-19 y diabetes, se identificaron valores faltantes principalmente en los resultados de laboratorio, correspondientes a exámenes que no fueron realizados a determinados pacientes. Entre las variables consideradas se encuentran glucosa, creatinina y saturación de oxígeno.
+
+Antes de realizar la imputación, es importante comparar las características de los pacientes con y sin datos faltantes. Esto permite identificar posibles diferencias entre ambos grupos y evaluar la conveniencia de aplicar la imputación múltiple en lugar de excluir los registros incompletos.
+
+En este estudio, la comparación considera la edad, el desenlace de fallecimiento, los antecedentes de diabetes mellitus y los resultados de laboratorio.
+
+```{r}
+data_sm <- data_sm |>
+  mutate(
+    Glucosa = ifelse(Glucosa_medida == "No", NA, Glucosa),
+    Creatinina = ifelse(Creatinina_medida == "No", NA, Creatinina),
+    `Saturación_O2` = ifelse(`Saturación_O2_medida` == "No", NA, `Saturación_O2`)
+  )
+```
+
+```{r}
+colSums(is.na(data_sm))
+```
+
+```{r}
+
+tabla_glucosa = data_sm |> 
+  dplyr::select(
+    Edad,
+    desenla_fallecido,
+    diabetes_mell_simple,
+    diabetes_mell_complicada,
+    Glucosa,
+    Creatinina,
+    `Saturación_O2`
+  ) |>
+  mutate(
+    across(
+      c(desenla_fallecido, diabetes_mell_simple, diabetes_mell_complicada),
+      as.factor
+    ),
+    missing = factor(
+      is.na(Glucosa),
+      levels = c(FALSE, TRUE),
+      labels = c("Sin valores perdidos", "Con valores perdidos")
+    )
+  ) |> 
+  tbl_summary(
+    by = missing,
+    statistic = list(
+      all_continuous() ~ "{mean} ({sd})",
+      all_categorical() ~ "{n} ({p}%)"
+    )
+  ) |> 
+  modify_header(
+    label = "**Variable**",
+    all_stat_cols() ~ "**{level}**<br>N = {n} ({style_percent(p, digits=1)}%)"
+  ) |> 
+  modify_caption("Características de los participantes según valor perdido en glucosa") |> 
+  bold_labels()
+
+```
+
+```{r}
+tabla_glucosa
+```
+
+Nota que el promedio y desviación estandard, para algunas variables, varían en la comparación del grupo con variables perdidas y completas.
+
+Se observa que algunas variables presentan diferencias en sus promedios y desviaciones estándar entre los pacientes con y sin datos faltantes, lo que evidencia la importancia de evaluar la información incompleta.
+
+# 
+
+# ***4.3. ¿Qué variables debo incluir en el proceso de imputación?***
+
+Para la imputación múltiple se deben incluir las variables que se utilizarán en los análisis posteriores, incluso aquellas que no presentan datos faltantes, ya que aportan información para mejorar las estimaciones. En este estudio se considerarán variables demográficas, clínicas y de laboratorio. Además, las variables categóricas deben convertirse al tipo factor para realizar correctamente el procedimiento de imputación.
+
+```{r}
+ls()
+```
+
+```{r}
+
+input_data =
+  data_sm |>
+    dplyr::select(
+      Edad,
+      desenla_fallecido,
+      diabetes_mell_simple,
+      diabetes_mell_complicada,
+      Glucosa,
+      Creatinina,
+      `Saturación_O2`
+    ) |> 
+  mutate(
+    desenla_fallecido = as.factor(desenla_fallecido),
+    diabetes_mell_simple = as.factor(diabetes_mell_simple),
+    diabetes_mell_complicada = as.factor(diabetes_mell_complicada)
+  )
+
+```
+
+```{r}
+names(input_data)
+```
+
+El método de imputación la indicaremos con el argumento `method` en el mismo orden que aparecen las variables en el dataset.
+
+```{r}
+
+data_imputada =
+  mice(
+    input_data,
+    m = 20,
+    method = c(
+      "",
+      "",
+      "",
+      "",
+      "pmm",
+      "pmm",
+      "pmm"
+    ),
+    maxit = 20,
+    seed = 3,
+    print = F
+    )
+
+```
+
+```{r}
+data_imputada
+```
+
+El resultado de la imputación se almacenó en el objeto `data_imputada`, que corresponde a la clase `mids` y contiene 20 conjuntos de datos imputados, junto con los métodos utilizados para cada variable y la matriz de predictores.
+
+# ***5. Análisis de los datos imputados***
+
+Antes de realizar los análisis estadísticos, es importante evaluar los datos imputados y verificar que los valores estimados sean plausibles en comparación con los valores observados.
+
+Para ello, se utilizarán gráficos de cajas y bigotes que permitirán comparar los valores originales y los imputados en las diferentes bases generadas. En este estudio se evaluará principalmente la variable **Glucosa**.
+
+```{r}
+ggmice(data_imputada, aes(x = .imp, y = Glucosa)) +
+  geom_jitter(height = 0, width = 0.25) +
+  geom_boxplot(width = 0.5, size = 1, alpha = 0.55, outlier.shape = NA) +
+  labs(x = "Imputation number")
+```
+
+Para la variables CREAATININA
+
+```{r}
+ggmice(data_imputada, aes(x = .imp, y = Creatinina)) +
+  geom_jitter(height = 0, width = 0.25) +
+  geom_boxplot(width = 0.5, size = 1, alpha = 0.55, outlier.shape = NA) +
+  labs(x = "Imputation number")
+```
+
+En el gráfico se observa que los valores originales y los valores imputados de glucosa presentan distribuciones comparables. Los valores estimados se encuentran dentro de rangos plausibles respecto a los datos observados, lo que permite evaluar visualmente la consistencia de la imputación.
+
+Para analizar las variables categóricas, se pueden elaborar tablas de frecuencia que permitan comparar la distribución de los valores originales con los imputados. Para ello, primero es necesario convertir el conjunto de datos imputados a formato largo (*long*).
+
+```{r}
+data_imputada_l <- complete(data_imputada, "long", include = TRUE)
+```
+
+Ahora la tabla.
+
+```{r}
+
+data_imputada_l = data_imputada_l %>% 
+  mutate(imputed = .imp > 0,
+         imputed = factor(imputed,
+                          levels = c(F,T),
+                          labels = c("Observado", "Imputado")))
+
+prop.table(table(data_imputada_l$desenla_fallecido,
+                 data_imputada_l$imputed),
+           margin = 2)
+
+```
+
+Se espera que los primeros dos decimales de las proporciones de los datos observados e imputados sean similares, lo que permite evaluar la consistencia de las estimaciones realizadas.
+
+# ***5.1. Procedimientos adicionales después de la imputación***
+
+Para realizar análisis de regresión después de la imputación múltiple, se utiliza la función `with()` sobre el objeto `data_imputada`, que permite ajustar el modelo en cada conjunto de datos imputado. Posteriormente, se puede utilizar `pool()` para combinar los resultados obtenidos.
+
+Sin embargo, cuando se utiliza el paquete `gtsummary`, la función `tbl_regression()` permite presentar los resultados combinados de las imputaciones mediante el procedimiento correspondiente. Por ello, en este estudio se utilizará `with()` junto con `tbl_regression()` para realizar una regresión logística multivariada y analizar la relación entre las características clínicas de los pacientes y el desenlace de fallecimiento.
+
+```{r}
+
+
+tabla_multi <-
+  data_imputada |> 
+  with(glm(des enfla_fallecido ~ Edad + diabetes_mell_simple +
+             diabetes_mell_complicada + Glucosa + Creatinina +
+             `Saturación_O2`,
+           family = binomial(link = "logit"))) |> 
+  tbl_regression(exponentiate = TRUE,
+                 label = list(
+                   Edad ~ "Edad",
+                   diabetes_mell_simple ~ "Diabetes mellitus simple",
+                   diabetes_mell_complicada ~ "Diabetes mellitus complicada",
+                   Glucosa ~ "Glucosa",
+                   Creatinina ~ "Creatinina",
+                   `Saturación_O2` ~ "Saturación de oxígeno")) |>
+  bold_p(t = 0.05) |>
+  modify_header(estimate = "**OR ajustado**", p.value = "**p valor** ")
+
+```
+
+```{r}
+tabla_multi
+```
